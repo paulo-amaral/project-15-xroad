@@ -66,3 +66,6 @@ venv/
 .claude/
 **/.claude/
 **/.impeccable/
+
+# Sandbox bootstrap run logs (runtime artifacts)
+sandboxes/timor-leste/logs/

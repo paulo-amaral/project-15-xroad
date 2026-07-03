@@ -6,18 +6,25 @@
 # Idempotent and bounded: an already-active cert is skipped; the loop gives up after a timeout.
 # Requires SS_*_API_KEY in the environment. Test/dev only.
 set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_TAG=ss-activate
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/lib.sh"   # ss_topology
+if [ -f "${ENV_FILE}" ]; then set -a; . "${ENV_FILE}"; set +a; fi
+
 log(){ printf '\033[1;34m[ss-activate]\033[0m %s\n' "$*"; }
 
-# port : api-key env var
-ENTRIES="1000:SS_MJ_API_KEY 2000:SS_SERVE_API_KEY 3000:SS_MTC_API_KEY 5000:SS_OSS_API_KEY"
 deadline=$(( $(date +%s) + 600 ))   # up to 10 min for OCSP fetch + auth-cert REGISTERED propagation
 
 while :; do
   pending=0
-  for e in $ENTRIES; do
-    p="${e%%:*}"; kn="${e#*:}"; key="$(eval echo \$$kn)"
+  while read -r p kn _host _cid; do
+    key="${!kn:-}"
     H="Authorization: X-Road-ApiKey token=$key"; B="https://127.0.0.1:$p/api/v1"
     state="$(curl -sk -m10 -H "$H" "$B/tokens/0" 2>/dev/null)" || { pending=1; continue; }
+    # An empty read must not be mistaken for "no certificates pending".
+    [ -n "$state" ] || { pending=1; continue; }
     while read -r st act hash; do
       [ "$act" = "True" ] && continue
       pending=1
@@ -31,7 +38,7 @@ for k in d.get("keys",[]):
     for c in k.get("certificates",[]):
         print(c.get("status"), c.get("active"), c["certificate_details"]["hash"])')
 EOF
-  done
+  done < <(ss_topology)
   [ "$pending" = "0" ] && { log "all certificates active"; break; }
   [ "$(date +%s)" -ge "$deadline" ] && { log "WARNING: some certificates still inactive after timeout"; break; }
   sleep 10

@@ -6,62 +6,47 @@
 # xrdsst; no direct database writes.
 
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-log() { printf '\n\033[1;32m[setup]\033[0m %s\n' "$*"; }
-progress_line() {
-    local elapsed=$1 total=$2 label=$3 width=24 filled empty
-    [ "$elapsed" -gt "$total" ] && elapsed=$total
-    filled=$(( elapsed * width / total ))
-    empty=$(( width - filled ))
-    printf '\r  [%s%s] %ss/%ss %s' \
-        "$(printf '%*s' "$filled" '' | tr ' ' '#')" \
-        "$(printf '%*s' "$empty" '' | tr ' ' '.')" \
-        "$elapsed" "$total" "$label"
+# Bootstrap .env before anything else so every phase sees the same environment.
+[ -f .env ] || cp ../../.env.example .env
+set -a; source .env; set +a
+LOG_TAG=setup
+# shellcheck disable=SC1091
+source tools/scripts/lib.sh   # topology, req_code, wait_until, ensure_cs_api_key, ...
+
+START="$(date +%s)"
+log() { printf '\n\033[1;32m[setup +%03ds]\033[0m %s\n' "$(( $(date +%s) - START ))" "$*"; }
+
+# Record every run for post-mortem debugging; on failure, show exactly what broke where.
+mkdir -p logs
+exec > >(tee "logs/init-$(date +%Y%m%d-%H%M%S).log") 2>&1
+trap 'printf "\n\033[1;31m[setup] FAILED\033[0m at init.sh:%s while running: %s\n" "$LINENO" "$BASH_COMMAND"' ERR
+
+global_conf_ok() {
+    docker compose exec -T cs sh -lc 'cat /var/log/xroad/.global_conf_gen_status 2>/dev/null' | grep -q '"success":true'
 }
-progress_done() {
-    local label=$1 width=24
-    printf '\r  [%s] done %s\n' "$(printf '%*s' "$width" '' | tr ' ' '#')" "$label"
-}
-wait_for_global_conf() {
-    local label=$1 elapsed=0 interval=5 expected=60
-    log "$label"
-    while ! docker compose exec -T cs sh -lc 'cat /var/log/xroad/.global_conf_gen_status 2>/dev/null' | grep -q '"success":true'; do
-        sleep "$interval"
-        elapsed=$((elapsed + interval))
-        progress_line "$elapsed" "$expected" "global configuration"
+ss_admin_ok() { docker compose exec -T "$1" sh -lc 'curl -ksSf -o /dev/null https://localhost:4000/'; }
+
+# xrdsst talks to the emulated Security Server admin APIs, where a slow key/CSR generation can close
+# the connection after the work is already done server-side ("RemoteDisconnected"). The xrdsst steps
+# are idempotent (existing keys/clients are skipped), so retry a few times before giving up instead of
+# letting `set -e` abort the whole bootstrap on a transient drop.
+run_xrdsst() {
+    local i
+    for i in 1 2 3 4 5; do
+        if xrdsst -c xroad/config/xrdsst-config.yaml "$@"; then return 0; fi
+        echo "  [init] xrdsst '$*' failed (attempt $i/5) — retrying, it is idempotent..."
+        sleep 10
     done
-    progress_done "global configuration"
-}
-wait_for_ss_admin() {
-    local ss=$1 elapsed=0 interval=5 expected=120
-    while ! docker compose exec -T "$ss" sh -lc 'curl -ksSf -o /dev/null https://localhost:4000/' 2>/dev/null; do
-        sleep "$interval"
-        elapsed=$((elapsed + interval))
-        progress_line "$elapsed" "$expected" "$ss admin API"
-    done
-    progress_done "$ss admin API"
+    echo "  [init] ERROR: xrdsst '$*' still failing after 5 attempts"; return 1
 }
 
 log "1. Checking prerequisites and starting Docker ecosystem..."
 tools/scripts/install.sh
 
-log "2. Creating API Key for Central Server provisioning (session login)..."
-# This Central Server image rejects HTTP basic auth on /api/v1, so authenticate the same way the
-# admin UI does: GET / for the XSRF-TOKEN cookie, POST /login, then create the key on that session.
-CS_URL="https://localhost:4000"
-J="$(mktemp)"
-curl -ksS -c "$J" -o /dev/null "${CS_URL}/"
-XSRF=$(awk '$6=="XSRF-TOKEN"{print $7}' "$J")
-curl -ksS -b "$J" -c "$J" -H "X-XSRF-TOKEN: ${XSRF}" -o /dev/null \
-    --data-urlencode "username=xrd" --data-urlencode "password=secret" "${CS_URL}/login"
-XSRF=$(awk '$6=="XSRF-TOKEN"{print $7}' "$J")
-CS_API_KEY=$(curl -ksS -b "$J" -H "X-XSRF-TOKEN: ${XSRF}" -H "Content-Type: application/json" \
-    -X POST "${CS_URL}/api/v1/api-keys" \
-    -d '["XROAD_SYSTEM_ADMINISTRATOR","XROAD_SECURITY_OFFICER","XROAD_REGISTRATION_OFFICER","XROAD_MANAGEMENT_SERVICE"]' | \
-    python3 -c 'import json,sys; print(json.load(sys.stdin).get("key", ""))')
-rm -f "$J"
-[ -n "$CS_API_KEY" ] || { echo "Failed to create CS API key"; exit 1; }
-export CS_API_KEY
+log "2. Ensuring a Central Server management API key (reused from .env when still valid)..."
+ensure_cs_api_key
 
 log "3. Provisioning Central Server (Instance, Tokens, Members)..."
 tools/scripts/provision-cs.sh
@@ -70,7 +55,7 @@ log "4. Reconciling Trust Services (Test CA & TSA) to the current Test CA..."
 AUTH="Authorization: X-Road-ApiKey token=$CS_API_KEY"
 # The CA/TSA add returns 400 until the Central Server has generated its global configuration at
 # least once (instance initialised + signing keys settled). Wait for the first success.
-wait_for_global_conf "  waiting for the first global configuration generation (CA add 400s before it)..."
+wait_until "first global configuration generation (CA add 400s before it)" 600 5 global_conf_ok
 docker compose exec -T testca cat /home/ca/CA/certs/ca.cert.pem > tools/ca.pem
 docker compose exec -T testca cat /home/ca/CA/certs/tsa.cert.pem > tools/tsa.pem
 
@@ -142,27 +127,25 @@ echo "  Test TSA reconciled"
 
 rm -f tools/ca.pem tools/tsa.pem
 
-wait_for_global_conf "5. Waiting for Global Configuration to generate..."
+log "5. Waiting for Global Configuration to generate..."
+wait_until "global configuration generation" 600 5 global_conf_ok
 
 log "6. Downloading Configuration Anchor..."
 tools/scripts/generate-anchor.sh
 
 log "7. Preparing Security Servers with xrdsst (anchor, token, TSA, clients, CSRs)..."
 log "  waiting for the Security Server admin APIs (emulated boot is slow)..."
-for ss in ss-mj ss-serve ss-mtc ss-oss; do
-  wait_for_ss_admin "$ss"
-done
-if [ ! -f .env ]; then
-  cp ../../.env.example .env
-fi
+while read -r _ _ ss _; do
+    wait_until "$ss admin API" 900 5 ss_admin_ok "$ss"
+done < <(ss_topology)
 source .venv/bin/activate
 tools/scripts/generate-ss-api-keys.sh
 set -a; source .env; set +a
-xrdsst -c xroad/config/xrdsst-config.yaml init
-xrdsst -c xroad/config/xrdsst-config.yaml token login
-xrdsst -c xroad/config/xrdsst-config.yaml timestamp init
-xrdsst -c xroad/config/xrdsst-config.yaml client add
-xrdsst -c xroad/config/xrdsst-config.yaml token init-keys
+run_xrdsst init
+run_xrdsst token login
+run_xrdsst timestamp init
+run_xrdsst client add
+run_xrdsst token init-keys
 tools/scripts/provision-ss.sh
 
 log "7b. Approving registrations, management provider, routable addresses and ACLs..."

@@ -75,7 +75,7 @@ services:
         reservations:
           memory: 512M
         limits:
-          memory: 3072M
+          memory: 3584M
     depends_on:
       cs:
         condition: service_healthy
@@ -94,7 +94,7 @@ services:
         reservations:
           memory: 512M
         limits:
-          memory: 3072M
+          memory: 3584M
     depends_on:
       cs:
         condition: service_healthy
@@ -113,7 +113,7 @@ services:
         reservations:
           memory: 512M
         limits:
-          memory: 3072M
+          memory: 3584M
     depends_on:
       cs:
         condition: service_healthy
@@ -132,7 +132,7 @@ services:
         reservations:
           memory: 512M
         limits:
-          memory: 3072M
+          memory: 3584M
     depends_on:
       cs:
         condition: service_healthy

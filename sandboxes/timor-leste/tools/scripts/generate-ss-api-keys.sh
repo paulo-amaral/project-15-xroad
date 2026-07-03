@@ -1,61 +1,47 @@
 #!/usr/bin/env bash
-# Create Security Server management API keys and persist them to sandboxes/timor-leste/.env.
-# Uses the supported UI session flow: POST /login, then POST /api/v1/api-keys.
+# Ensure Security Server management API keys exist and persist them to
+# sandboxes/timor-leste/.env. Uses the supported UI session flow (POST /login, then
+# POST /api/v1/api-keys) against each server's published admin port. Idempotent: a key
+# from a previous run that still authenticates is kept, so re-runs do not leak keys.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SANDBOX_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-COMPOSE_FILE="${SANDBOX_DIR}/docker-compose.yml"
-ENV_FILE="${ENV_FILE:-${SANDBOX_DIR}/.env}"
-XROAD_ADMIN="${XRDSST_ADMIN:-${XROAD_ADMIN:-xrd:secret}}"
-ADMIN_USER="${XROAD_ADMIN%%:*}"
-ADMIN_PASSWORD="${XROAD_ADMIN#*:}"
-ROLES='["XROAD_SYSTEM_ADMINISTRATOR","XROAD_SERVICE_ADMINISTRATOR","XROAD_SECURITY_OFFICER","XROAD_REGISTRATION_OFFICER"]'
-
-log()  { printf '\033[1;34m[ss-keys]\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31m[ss-keys] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
-
-set_env() {
-  local name="$1" value="$2"
-  touch "${ENV_FILE}"
-  if grep -q "^${name}=" "${ENV_FILE}"; then
-    sed -i.bak "s|^${name}=.*|${name}=${value}|" "${ENV_FILE}"
-  else
-    printf '%s=%s\n' "${name}" "${value}" >> "${ENV_FILE}"
-  fi
-}
-
-create_key() {
-  local name="$1" var="$2"
-  log "creating API key for ${name}"
-  local resp key
-  resp="$(docker compose -f "${COMPOSE_FILE}" exec -T "${name}" sh -lc "
-    set -e
-    rm -f /tmp/xroad-api-cookie
-    curl -ksS -c /tmp/xroad-api-cookie https://localhost:4000/ >/dev/null
-    curl -ksS -b /tmp/xroad-api-cookie -c /tmp/xroad-api-cookie \
-      -H 'Content-Type: application/x-www-form-urlencoded' \
-      -X POST https://localhost:4000/login \
-      --data-urlencode 'username=${ADMIN_USER}' \
-      --data-urlencode 'password=${ADMIN_PASSWORD}' >/dev/null
-    xsrf=\$(awk '/XSRF-TOKEN/ {print \$7}' /tmp/xroad-api-cookie | tail -1)
-    curl -ksS -b /tmp/xroad-api-cookie \
-      -H \"X-XSRF-TOKEN: \${xsrf}\" \
-      -H 'Content-Type: application/json' \
-      -X POST https://localhost:4000/api/v1/api-keys \
-      -d '${ROLES}'
-  ")"
-  key="$(printf '%s' "${resp}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("key", ""))')"
-  [ -n "${key}" ] || fail "no key returned for ${name}: ${resp}"
-  set_env "${var}" "${key}"
-}
+LOG_TAG=ss-keys
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/lib.sh"   # ss_topology / api_key_valid / create_api_key_via_session / env_set
 
 [ -f "${ENV_FILE}" ] || cp "${SANDBOX_DIR}/../../.env.example" "${ENV_FILE}"
+set -a
+# shellcheck disable=SC1090
+. "${ENV_FILE}"
+set +a
 
-create_key ss-mj SS_MJ_API_KEY
-create_key ss-serve SS_SERVE_API_KEY
-create_key ss-mtc SS_MTC_API_KEY
-create_key ss-oss SS_OSS_API_KEY
+log() { printf '\033[1;34m[ss-keys]\033[0m %s\n' "$*"; }
 
-rm -f "${ENV_FILE}.bak"
-log "updated ${ENV_FILE}"
+ensure_key() {
+  local port=$1 var=$2 name=$3 base="https://127.0.0.1:$1" key i tries="${KEY_TRIES:-8}"
+  if api_key_valid "$base" "${!var:-}" /tokens/0; then
+    log "${name}: existing ${var} still valid — keeping it"
+    return 0
+  fi
+  log "creating API key for ${name}"
+  # The admin API (proxy-ui-api) intermittently drops the connection ("Empty reply from
+  # server") under the emulated runtime. Creating a key is safe to retry (a lost response
+  # at worst leaves an unused key in this dev sandbox), so retry before failing.
+  for i in $(seq 1 "$tries"); do
+    key="$(create_api_key_via_session "$base" "$SS_API_ROLES")"
+    [ -n "$key" ] && { env_set "$var" "$key"; export "$var=$key"; return 0; }
+    pwarn "${name}: admin API dropped the connection (attempt $i/$tries)"
+    sleep 8
+  done
+  pfail "${name}: no API key after ${tries} attempts"
+  return 1
+}
+
+rc=0
+while read -r port var name _client; do
+  ensure_key "$port" "$var" "$name" || rc=1
+done < <(ss_topology)
+
+[ "$rc" -eq 0 ] || { log "some API keys could not be created"; exit 1; }
+log "API keys ready in ${ENV_FILE}"

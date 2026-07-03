@@ -13,11 +13,14 @@ WAIT_TIMEOUT="${WAIT_TIMEOUT:-600}"   # seconds to wait for the Central Server U
 # Apple Silicon where amd64 images need translation. Colima must use vz +
 # Rosetta; otherwise CPU/RAM pressure makes services get OOM-killed and show up
 # as "unhealthy".
-COLIMA_MIN_MEMORY_GIB="${COLIMA_MIN_MEMORY_GIB:-16}"
-# The Central Server plus four Security Servers are five amd64 JVMs; under Rosetta
-# they saturate a 4-vCPU VM and TLS/OCSP handshakes time out. Give the VM at least
-# as many vCPUs as JVMs so the scheduler stops starving them.
-COLIMA_MIN_CPUS="${COLIMA_MIN_CPUS:-6}"
+COLIMA_MIN_MEMORY_GIB="${COLIMA_MIN_MEMORY_GIB:-18}"
+# Memory, not CPU, is the binding constraint here. The compose limits are per-cgroup CAPS, not
+# reservations: each Security Server settles at ~2.7G and peaks past 3G while booting under
+# emulation, so a cap below 3584M makes the kernel SIGKILL proxy-ui-api in a loop and the admin
+# API drops connections mid-provisioning ("RemoteDisconnected"). Four simultaneous boot peaks
+# plus the CS (~16G) exceed a 16G VM, hence the 18G minimum below.
+# CPU is nearly idle during provisioning; a small floor only guards against a 1-2 vCPU VM.
+COLIMA_MIN_CPUS="${COLIMA_MIN_CPUS:-4}"
 
 log()  { printf '\033[1;34m[install]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[install] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -131,8 +134,22 @@ if old in text and "subjectAltName" not in text:
     profile.write_text(text.replace(old, new))
 PY
 
-log "Pulling images (test/dev only)"
-docker compose -f "${COMPOSE_FILE}" pull
+# Images are pinned (tag or digest), so a re-pull never changes anything; skip the registry
+# round-trips when everything is already local. FORCE_PULL=1 overrides after a tag bump.
+have_all_images() {
+  local img
+  while read -r img; do
+    [ -z "$img" ] && continue
+    docker image inspect "$img" >/dev/null 2>&1 || return 1
+  done < <(docker compose -f "${COMPOSE_FILE}" config --images)
+}
+
+if [ -n "${FORCE_PULL:-}" ] || ! have_all_images; then
+  log "Pulling images (test/dev only)"
+  docker compose -f "${COMPOSE_FILE}" pull
+else
+  log "All pinned images already present locally (FORCE_PULL=1 to re-pull)"
+fi
 
 log "Starting all services (Docker Compose will natively wait for healthchecks)"
 # --build so locally-built images (the One-Stop-Shop portal) pick up code changes on every run;
