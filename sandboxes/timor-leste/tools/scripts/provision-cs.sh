@@ -132,13 +132,15 @@ done
 # above. A member cannot be deleted while it still owns a security server, so servers go first.
 log "reconciling members/security servers to the topology"
 DESIRED=" $(printf '%s ' "${MEMBERS[@]%%:*}")"   # e.g. " 01 MJ SERVE MTC OSS "
+# /security-servers returns {"items":[...]}; members have no GET list (405) — the CS admin API
+# lists them through the client search (findClients), filtered to client_type=MEMBER.
 for sid in $(curl -ksS -H "$AUTH" "${CS_URL}/api/v1/security-servers" | python3 -c 'import sys,json
-for s in json.load(sys.stdin): print(s.get("server_id",{}).get("encoded_id",""))' 2>/dev/null); do
+for s in json.load(sys.stdin).get("items",[]): print(s.get("server_id",{}).get("encoded_id",""))' 2>/dev/null); do
   mc=$(printf '%s' "$sid" | cut -d: -f3)
   case "$DESIRED" in *" $mc "*) : ;; *) c=$(api DELETE "/api/v1/security-servers/${sid}"); log "  removed stale security server ${sid} ($c)" ;; esac
 done
-for mid in $(curl -ksS -H "$AUTH" "${CS_URL}/api/v1/members" | python3 -c 'import sys,json
-for m in json.load(sys.stdin): print(m.get("member_id",{}).get("encoded_id",""))' 2>/dev/null); do
+for mid in $(curl -ksS -H "$AUTH" "${CS_URL}/api/v1/clients?client_type=MEMBER" | python3 -c 'import sys,json
+for m in json.load(sys.stdin).get("clients",[]): print(m.get("client_id",{}).get("encoded_id",""))' 2>/dev/null); do
   mc=$(printf '%s' "$mid" | cut -d: -f3)
   case "$DESIRED" in *" $mc "*) : ;; *) c=$(api DELETE "/api/v1/members/${mid}"); log "  removed stale member ${mid} ($c)" ;; esac
 done

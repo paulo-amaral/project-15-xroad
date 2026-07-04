@@ -37,13 +37,14 @@ published for **`linux/amd64` only** (verified: no `arm64` variant in their mani
 | **Apple Silicon + Colima** | Rosetta 2 (over `vz`) | Local dev on an M-series Mac | Recreate the VM as below, then `./init.sh`. |
 
 On Apple Silicon, Rosetta is the indicated translation layer (QEMU is far slower and destabilizes the JVMs),
-so `install.sh` requires `vz` + Rosetta and fails early without them. vCPU count is the real bottleneck, not
-RAM: the Central Server plus four Security Servers are five amd64 JVMs, so give the VM at least as many vCPUs
-as JVMs before running `./init.sh`:
+so `install.sh` requires `vz` + Rosetta and fails early without them. Memory is the real bottleneck: each
+Security Server settles at ~2.7G and peaks past 3G while booting under emulation, so the compose caps are
+3584M per Security Server (3072M for the Central Server) and the VM needs at least 18 GiB. Below that, the
+kernel OOM-kills `proxy-ui-api` in a loop and provisioning sees dropped connections (`RemoteDisconnected`):
 
 ```bash
 colima stop
-colima start --vm-type vz --vz-rosetta --memory 16 --cpu 8
+colima start --vm-type vz --vz-rosetta --memory 18 --cpu 8
 docker context use colima
 ```
 
@@ -52,6 +53,11 @@ This follows the official X-Road `xrd-dev-stack` shape: bootstrap the Central Se
 Important: do not use a full `xrdsst -c xroad/config/xrdsst-config.yaml apply` as the main bootstrap path in this sandbox. It can try client/subsystem certificate work before the Security Servers and management services have reached the required global-configuration state. `init.sh` runs the safer staged sequence instead.
 
 The API verification is Hurl-based, matching the upstream `xrd-dev-stack` approach: `tools/e2e.hurl` is the canonical E2E test and `tools/e2e-test.sh` runs it in the Hurl container with `--file-root`, `--retry`, and `--retry-interval`.
+
+Debugging: every `./init.sh` run is recorded to `logs/init-<timestamp>.log` (gitignored), and a failure
+prints the exact line and command that broke. `tools/scripts/status.sh` prints the live state of every
+Security Server at any time (certificates on/OFF + OCSP status, subsystem registration); the same table is
+printed automatically at the end of `provision-mgmt.sh`.
 
 UIs Available:
 - **Central Server:** `https://localhost:4000` (login `xrd` / `secret`)
