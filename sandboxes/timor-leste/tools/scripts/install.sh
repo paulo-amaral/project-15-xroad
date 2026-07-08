@@ -30,8 +30,10 @@ require() { command -v "$1" >/dev/null 2>&1 || fail "missing dependency: $1"; }
 ensure_colima_resources() {
   local resize="colima stop && colima start --vm-type vz --vz-rosetta --memory ${COLIMA_MIN_MEMORY_GIB} --cpu ${COLIMA_MIN_CPUS}"
 
-  if ! colima status 2>&1 | grep -q 'Virtualization.Framework'; then
-    fail "Colima is not using Apple's native Virtualization.framework. Recreate it with: ${resize}"
+  # Read the persisted VM config instead of parsing `colima status` output, whose
+  # format/stream varies by version and TTY and caused false negatives here.
+  if ! grep -q '^vmType: vz' "${HOME}/.colima/default/colima.yaml" 2>/dev/null; then
+    fail "Colima is not using Apple's native Virtualization.framework (vmType != vz). Recreate it with: ${resize}"
   fi
 
   if ! grep -q '^rosetta: true' "${HOME}/.colima/default/colima.yaml" 2>/dev/null; then

@@ -6,7 +6,7 @@ security_server:
   api_key: SS_MJ_API_KEY
   configuration_anchor: ./xroad/anchors/TL-TEST-anchor.xml
   software_token_id: 0
-  software_token_pin: TOKEN_PIN
+  software_token_pin: "Sandbox_2026"   # literal: xrdsst does NOT env-resolve this field (unlike api_key); keep in sync with TOKEN_PIN in .env
   owner_member_class: GOV
   owner_member_code: MJ
   owner_dn_country: TL
@@ -32,7 +32,7 @@ security_server:
   api_key: SS_SERVE_API_KEY
   configuration_anchor: ./xroad/anchors/TL-TEST-anchor.xml
   software_token_id: 0
-  software_token_pin: TOKEN_PIN
+  software_token_pin: "Sandbox_2026"   # literal: xrdsst does NOT env-resolve this field (unlike api_key); keep in sync with TOKEN_PIN in .env
   owner_member_class: GOV
   owner_member_code: SERVE
   owner_dn_country: TL
@@ -58,7 +58,7 @@ security_server:
   api_key: SS_MTC_API_KEY
   configuration_anchor: ./xroad/anchors/TL-TEST-anchor.xml
   software_token_id: 0
-  software_token_pin: TOKEN_PIN
+  software_token_pin: "Sandbox_2026"   # literal: xrdsst does NOT env-resolve this field (unlike api_key); keep in sync with TOKEN_PIN in .env
   owner_member_class: GOV
   owner_member_code: MTC
   owner_dn_country: TL
@@ -85,7 +85,7 @@ security_server:
   api_key: SS_OSS_API_KEY
   configuration_anchor: ./xroad/anchors/TL-TEST-anchor.xml
   software_token_id: 0
-  software_token_pin: TOKEN_PIN
+  software_token_pin: "Sandbox_2026"   # literal: xrdsst does NOT env-resolve this field (unlike api_key); keep in sync with TOKEN_PIN in .env
   owner_member_class: GOV
   owner_member_code: OSS
   owner_dn_country: TL
