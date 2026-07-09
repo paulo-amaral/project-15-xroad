@@ -69,3 +69,7 @@ venv/
 
 # Sandbox bootstrap run logs (runtime artifacts)
 sandboxes/timor-leste/logs/
+
+# Excalidraw diagram sources (editable, live in the user's Obsidian vault, not the repo).
+# Only the rendered PNG belongs in docs/ for GitHub/Obsidian rendering.
+*.excalidraw

@@ -129,6 +129,16 @@ sequenceDiagram
     SSP->>TSA: batch timestamp (RFC 3161, async)
 ```
 
+## mTLS & PKI, explained for beginners
+
+How two Security Servers learn to trust each other: keys and certificates, the CA issuing AUTH + SIGN
+certs, mutual TLS (both sides prove identity, unlike a normal HTTPS website), and why the message itself
+is separately signed on top of the transport tunnel. Evidence artifacts in the diagram are real fields and
+API calls used by this sandbox's own provisioning scripts (`usage`, `ocsp_status`, `diagnostics/globalconf`,
+`token-certificates/{hash}/register`).
+
+![mTLS and PKI in X-Road](images/mtls-pki.png)
+
 ## Member-to-member (system-to-system, no portal)
 
 ```mermaid
